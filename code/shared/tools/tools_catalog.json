@@ -1,0 +1,16 @@
+{
+  "tools": [
+    {
+      "name": "WeatherAPI",
+      "capabilities": "Get current weather by city",
+      "when_to_use": "User asks for current weather or forecast",
+      "input_schema": { "city": "string" },
+      "output_schema": { "status": "number", "data": "string" },
+      "auth": "API key header",
+      "endpoint": "https://api.example.com/weather?city={city}",
+      "latency_profile": "p50: 300ms, p95: 800ms",
+      "error_modes": "Network errors, 404 city not found"
+    }
+  ],
+  "version": "1.0"
+}

@@ -1,0 +1,66 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+*.egg
+.eggs/
+*.whl
+
+# --- Virtual environments ---
+venv/
+.venv/
+env/
+
+# --- Node.js ---
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# --- Build output ---
+code/frontend-react/dist/
+
+# --- Environment ---
+.env
+code/backend/.env
+
+# --- IDE ---
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# --- OS ---
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# --- Docker ---
+database/
+
+# --- SQLite dev artifacts ---
+*.db
+*.sqlite3
+
+# --- Testing ---
+.pytest_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+# --- Logs ---
+*.log
+backend_error.log
+backend_latest.log
+
+# --- Storage (user uploads — not tracked in git) ---
+app/storage/documents/
+storage/
+
+# --- Gemini AI ---
+.gemini/
