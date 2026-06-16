@@ -31,6 +31,7 @@
   let isOpen = false;
   let messages = [];
   let isLoading = false;
+  let conversationId = null; // set from the first response, sent on follow-ups
 
   // ── Styles ───────────────────────────────
   const css = `
@@ -249,7 +250,7 @@
           'Content-Type': 'application/json',
           'X-Api-Key': CONFIG.apiKey,
         },
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify({ message: text, conversation_id: conversationId }),
       });
 
       hideTyping();
@@ -260,6 +261,7 @@
       }
 
       const data = await response.json();
+      if (data.conversation_id) conversationId = data.conversation_id;
       addMessage('ai', data.ai_response || 'I couldn\'t generate a response.');
     } catch (err) {
       hideTyping();

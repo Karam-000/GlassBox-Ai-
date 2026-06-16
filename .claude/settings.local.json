@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m py_compile app/core/ssrf.py app/routers/admin_tools.py app/services/external_tool_connector.py app/routers/admin_db_manager.py app/services/rag_service.py app/routers/admin_settings.py)",
+      "Bash(python -c ' *)",
+      "Bash(python -m py_compile app/core/config.py app/core/ssrf.py app/routers/auth.py app/routers/admin_tools.py app/routers/admin_settings.py app/routers/admin_cache.py app/routers/admin_documents.py app/routers/admin_history.py app/routers/admin_rag.py app/routers/admin_db_manager.py app/schemas/rag.py app/services/rag_service.py app/services/external_tool_connector.py app/services/embedding_service.py)",
+      "Bash(python -m py_compile app/services/rag_service.py app/services/embedding_service.py app/schemas/rag.py app/core/config.py app/routers/auth.py)",
+      "Bash(node --check ../frontend-react/public/chatbot-widget.js)",
+      "Bash(python -m py_compile app/services/prompt_service.py app/services/rag_service.py app/services/document_service.py)",
+      "Bash(python -c \"import json; json.load\\(open\\('../shared/tools/tools_catalog.json'\\)\\); print\\('JSON OK'\\)\")",
+      "Bash(python -m py_compile app/main.py app/models/memory.py app/services/memory_service.py app/services/prompt_service.py app/services/rag_service.py app/routers/admin_memory.py app/routers/admin_settings.py)",
+      "Bash(node --check public/chatbot-widget.js)",
+      "Bash(python -c \"import yaml,sys; d=yaml.safe_load\\(open\\('docker-compose.yml'\\)\\); print\\('YAML OK; backend env count =', len\\(d['services']['backend']['environment']\\)\\)\")",
+      "Bash(python3 -c \"import yaml; d=yaml.safe_load\\(open\\('docker-compose.yml'\\)\\); print\\('YAML OK; backend env count =', len\\(d['services']['backend']['environment']\\)\\)\")"
+    ]
+  }
+}

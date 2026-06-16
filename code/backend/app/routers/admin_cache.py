@@ -9,7 +9,7 @@ storage). Gracefully handles Redis unavailability with 503 responses.
 from fastapi import APIRouter, Depends, HTTPException
 from typing import List, Dict, Any
 from pydantic import BaseModel
-from app.routers.auth import get_current_user
+from app.routers.auth import get_current_admin
 from app.models.user import User
 from app.services import cache_service as cache
 
@@ -26,7 +26,7 @@ class CacheConfig(BaseModel):
     max_storage_mb: int | None = None
 
 @router.get("/", response_model=Dict[str, Any])
-def list_cache(current_user: User = Depends(get_current_user)):
+def list_cache(current_user: User = Depends(get_current_admin)):
     try:
         entries = cache.list_entries(limit=200)
         mem = cache.memory_metrics()
@@ -45,7 +45,7 @@ def list_cache(current_user: User = Depends(get_current_user)):
         raise HTTPException(status_code=503, detail=str(e))
 
 @router.get("/key/{key}", response_model=Dict[str, Any])
-def get_key(key: str, current_user: User = Depends(get_current_user)):
+def get_key(key: str, current_user: User = Depends(get_current_admin)):
     try:
         val = cache.get(key)
         if val is None:
@@ -55,7 +55,7 @@ def get_key(key: str, current_user: User = Depends(get_current_user)):
         raise HTTPException(status_code=503, detail=str(e))
 
 @router.delete("/key/{key}")
-def delete_key(key: str, current_user: User = Depends(get_current_user)):
+def delete_key(key: str, current_user: User = Depends(get_current_admin)):
     try:
         ok = cache.delete(key)
         if not ok:
@@ -65,7 +65,7 @@ def delete_key(key: str, current_user: User = Depends(get_current_user)):
         raise HTTPException(status_code=503, detail=str(e))
 
 @router.delete("/")
-def clear_cache(current_user: User = Depends(get_current_user)):
+def clear_cache(current_user: User = Depends(get_current_admin)):
     try:
         cache.clear_all()
         return {"message": "Cache cleared"}
@@ -73,7 +73,7 @@ def clear_cache(current_user: User = Depends(get_current_user)):
         raise HTTPException(status_code=503, detail=str(e))
 
 @router.get("/config", response_model=CacheConfig)
-def get_config(current_user: User = Depends(get_current_user)):
+def get_config(current_user: User = Depends(get_current_admin)):
     try:
         mb = cache.get_max_bytes()
         return CacheConfig(max_items=cache.get_max_items(), max_storage_mb=int(mb/1024/1024) if mb else None)
@@ -81,7 +81,7 @@ def get_config(current_user: User = Depends(get_current_user)):
         raise HTTPException(status_code=503, detail=str(e))
 
 @router.put("/config", response_model=CacheConfig)
-def set_config(cfg: CacheConfig, current_user: User = Depends(get_current_user)):
+def set_config(cfg: CacheConfig, current_user: User = Depends(get_current_admin)):
     try:
         cache.set_max_items(cfg.max_items)
         if cfg.max_storage_mb and cfg.max_storage_mb > 0:

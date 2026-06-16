@@ -10,6 +10,9 @@ services:
       - REDIS_URL=redis://redis:6379/0
       - SECRET_KEY=${SECRET_KEY:-change_this_in_production}
       - STORAGE_PATH=app/storage
+      # Backend worker processes (multi-core). More workers = more throughput but
+      # more RAM (embedding model loads per worker). Default 2.
+      - UVICORN_WORKERS=${UVICORN_WORKERS:-2}
     volumes:
       - glassbox_storage:/app/app/storage
     depends_on:

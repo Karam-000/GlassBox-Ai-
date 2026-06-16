@@ -20,7 +20,7 @@ from app.services.document_service import (
     save_document,
     delete_file_from_disk,
 )
-from app.routers.auth import get_current_user
+from app.routers.auth import get_current_admin
 from app.services.embedding_service import run_document_embeddings_task, run_process_all_pending_task
 from app.services import audit_service, cache_service
 
@@ -37,7 +37,7 @@ async def upload_documents(
     background_tasks: BackgroundTasks,
     files: List[UploadFile] = File(...),  
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     uploaded_count = 0
     errors = []
@@ -71,7 +71,7 @@ async def upload_documents(
 @router.get("/", response_model=List[dict])
 def list_documents(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     # Sort by newest first
     docs = db.query(Document).filter(Document.is_deleted == False).order_by(Document.created_at.desc()).all()
@@ -119,7 +119,7 @@ def list_documents(
 async def embed_all_files(
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     # FIX: Do not pass 'db' here either
     background_tasks.add_task(run_process_all_pending_task)
@@ -130,7 +130,7 @@ async def embed_one_file(
     document_id: UUID,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     doc = db.query(Document).filter(Document.id == document_id).first()
     if not doc or not doc.versions:
@@ -150,7 +150,7 @@ async def embed_one_file(
 def delete_document(
     document_id: UUID, 
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     doc = db.query(Document).filter(Document.id == document_id).first()
     if not doc:
@@ -198,7 +198,7 @@ def delete_document(
 def get_document(
     document_id: UUID, 
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     doc = db.query(Document).filter(Document.id == document_id).first()
     if not doc:

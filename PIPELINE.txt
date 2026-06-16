@@ -1,0 +1,187 @@
+================================================================================
+ GlassBox AI — RAG PIPELINE, MEMORY & INSTRUCTIONS  (v2)
+================================================================================
+ Plain-text walkthrough of exactly what happens on every chat request, how the
+ long-term memory feature works, and how memories/instructions get added.
+
+ Entry point : app/services/rag_service.py  ->  execute_rag_pipeline()
+ Called by   : POST /admin/rag/query        (admin UI, JWT auth)
+               POST /api/v1/chat             (public API + widget, API-key auth)
+
+ High-level flow:
+   Query -> Cache check -> Retrieval -> Tool selection -> Context assembly
+         -> LLM generation -> Memory extraction -> Persist -> Cache -> Response
+
+
+================================================================================
+ PART 1 — PIPELINE STEPS (in execution order)
+================================================================================
+
+STEP 0 — RESOLVE CONVERSATION THREAD
+  - Input ChatRequest = { message, conversation_id? }.
+  - If conversation_id is supplied AND is a valid UUID -> reuse it (continues the
+    same thread). Otherwise a brand-new UUID is generated (starts a new thread).
+  - The resolved id (`cid`) scopes history reads and writes, and is returned to
+    the client so it can keep the thread going on the next call.
+
+STEP 1 — ENCODE QUERY
+  - The user message is embedded with all-MiniLM-L6-v2 (384-dim vector).
+  - Failure is non-fatal: query_vec stays empty and the pipeline continues with
+    keyword-only retrieval and no cache.
+
+STEP 2 — SEMANTIC CACHE CHECK            (Redis; skipped if encoding failed)
+  - Threshold = setting `semantic_cache_min_similarity` (default 0.70).
+  - Cosine-similarity lookup of past answered questions.
+  - On a HIT (sim >= threshold):
+      * cache stats updated (mark_hit + add_saved_cost = cost avoided),
+      * the user message + cached answer are appended to THIS conversation
+        thread (continuity is preserved even on cache hits),
+      * the cached (already clean) answer is returned immediately with
+        from_cache=true and cache_similarity set.
+  - Failed answers are never cached, so a cache hit is always a real answer.
+
+STEP 3 — HYBRID RETRIEVAL
+  - Reads settings: `min_similarity_score` (default 0.30), `max_retrieved_chunks`
+    (default 5).
+  3a. VECTOR SEARCH (PostgreSQL + pgvector): cosine distance over
+      document_chunks, keep rows with similarity >= min_similarity_score.
+  3b. KEYWORD FALLBACK (ILIKE): stop-words removed, keywords ranked (numbers
+      first, then longer words), top 4 used; matches scored at a flat 0.60.
+  - Results are de-duplicated by the first 50 chars of content, sorted by score
+    desc, and capped to max_retrieved_chunks.
+
+STEP 4 — TOOL SELECTION & EXECUTION
+  - Active external tools are loaded.
+  - PRIMARY: _smart_tool_selection() asks the LLM (temp 0.0) to pick AT MOST ONE
+    tool and fill only the parameters present in the query (no invented values),
+    returning strict JSON. {} means "no tool".
+  - FALLBACK: if the LLM picks nothing, an explicit `tool:<name>` token in the
+    user's message can force a tool.
+  - Chosen tools run concurrently via execute_tool_robust(), which adds:
+    SSRF re-validation, circuit breaker, retries w/ backoff, request dedup,
+    GET caching, and structured fallback responses (never raw errors).
+
+STEP 5 — CONTEXT ASSEMBLY                (app/services/prompt_service.py)
+  - History: last 10 messages for THIS conversation_id only (no cross-user bleed),
+    in chronological order. (The current turn is not yet stored, so it is not
+    included here.)
+  - The system prompt is built from the active persona template
+    (`prompt_mode` = friendly | strict | analysis) and filled with:
+        {tools_data}  = tool execution results (or "No external tools ...")
+        {context}     = retrieved chunks       (or "No relevant context ...")
+        {history}     = recent thread history  (or "No previous history ...")
+  - GROUNDING RULES are appended (cite source filenames/tools, never fabricate).
+  - LONG-TERM MEMORY section is appended (see PART 2).
+  - Final messages = [ {system: assembled}, {user: original message} ].
+
+STEP 6 — LLM GENERATION                  (app/services/llm_service.py)
+  - Routed to the configured provider: deepseek | huggingface | openai | ollama |
+    simulation. All real providers use the OpenAI-compatible /chat/completions API.
+  - Temperature/max_tokens come from settings. Concurrency capped at 20.
+  - No provider key configured -> graceful simulation response.
+
+STEP 7 — MEMORY EXTRACTION               (see PART 2)
+  - Any [[MEMORY: ...]] directive the model emitted is parsed out of the raw
+    reply and stripped, producing the clean ai_response the user will see.
+
+STEP 8 — AUDIT, PERSIST, CACHE, SAVE MEMORY
+  - Token estimate (~4 chars/token) split into prompt_tokens + completion_tokens;
+    cost = tokens * $0.0000015.
+  - response_failed = reply starts with "Error ("/"Error:"/"Connection Failed:".
+  - chat_history gets the user + assistant pair (under cid); usage_logs gets the
+    token/cost record. Committed.
+  - If query encoded AND not failed: result is written to the semantic cache and
+    the "generated cost" stat is incremented.
+  - If new memories were extracted AND not failed AND memory enabled: they are
+    saved (see PART 2).
+  - ChatResponse is returned (includes conversation_id, the full constructed
+    prompt, retrieved chunks, tool calls, token/cost, and per-stage timings).
+
+
+================================================================================
+ PART 2 — LONG-TERM MEMORY (v2)
+================================================================================
+
+WHAT IT IS
+  A small, durable "scratchpad" the assistant keeps ACROSS conversations:
+  stable user preferences, standing instructions, or lasting facts. It is NOT a
+  transcript log — it is intentionally tiny and curated.
+
+  Backed by:  table  model_memory   (app/models/memory.py)
+              service app/services/memory_service.py
+              router  app/routers/admin_memory.py
+  Each row:   id, content, origin ("auto" | "manual"), is_pinned, created_at,
+              source_conversation_id.
+
+SETTINGS (Settings page / system_settings table)
+  memory_enabled       true     Master on/off switch.
+  max_memory_entries   20       Hard cap on stored entries (1-200).
+  memory_max_chars     200      Max characters per entry (20-1000).
+
+SIZE LIMITS & EVICTION
+  - Every saved note is truncated to memory_max_chars.
+  - Near-duplicates (>= 0.9 similarity to an existing note) are skipped.
+  - When the count exceeds max_memory_entries, the OLDEST entries are deleted
+    first — but PINNED entries are never auto-evicted.
+
+HOW MEMORY IS READ (injected into the prompt)
+  - In STEP 5, if memory is enabled, all current memories (pinned first, then
+    newest) are rendered as a bulleted block and placed in the system prompt
+    under "=== LONG-TERM MEMORY ===". This is how the model "remembers".
+  - If disabled, the entire memory section is omitted from the prompt.
+
+
+================================================================================
+ PART 3 — HOW MEMORIES / INSTRUCTIONS ARE ADDED
+================================================================================
+
+There are TWO ways an entry enters memory:
+
+A) AUTOMATIC — the model decides (origin = "auto")
+   1. The system prompt invites the model: if (and only if) the exchange reveals
+      a durable, reusable fact, it MAY append ONE line at the very end of its
+      reply in this EXACT format:
+              [[MEMORY: concise note, max <memory_max_chars> characters]]
+      Rules baked into the instruction: at most one line, never transient/secret
+      data, never mention the mechanism to the user, omit entirely if nothing is
+      worth keeping.
+   2. STEP 7 parses the reply with the regex \[\[\s*MEMORY\s*:\s*(.+?)\s*\]\]
+      (case-insensitive). Matched notes are collected; the tag(s) are removed
+      from the reply so the USER NEVER SEES the directive.
+   3. STEP 8 calls memory_service.save_memories(notes, conversation_id=cid),
+      which truncates, de-dupes, inserts, and enforces the eviction cap.
+   NOTE: simulation mode produces canned text and will not emit [[MEMORY:]],
+         so auto-memory only happens with a real LLM provider configured.
+
+B) MANUAL — an admin adds it (origin = "manual")
+   - Admin panel -> "Memory" page -> "Add a Memory" (optionally Pin it), or
+   - POST /admin/memory/  { "content": "...", "is_pinned": false }
+   - Same truncation + eviction-cap rules apply.
+
+MANAGING EXISTING ENTRIES (admin only — get_current_admin)
+   GET    /admin/memory/            list entries + active config/limits
+   POST   /admin/memory/            add a manual entry
+   PUT    /admin/memory/{id}        edit content and/or pin state
+   DELETE /admin/memory/{id}        delete one entry
+   DELETE /admin/memory/            clear all (including pinned)
+   All mutations are written to the audit log (CREATE/UPDATE/DELETE/CLEAR_MEMORY).
+
+SAFETY PROPERTIES
+  - Memory writes are best-effort: a failure rolls back only the memory insert
+    and never breaks the chat response.
+  - Memory is only saved for SUCCESSFUL generations (failed LLM calls add nothing).
+  - Brace-containing notes are safe: notes are substituted as VALUES into the
+    prompt template, never re-parsed as format fields.
+
+
+================================================================================
+ PART 4 — CONVERSATION THREADING (related to memory, but separate)
+================================================================================
+  - conversation_id on the request scopes the last-10-message history window.
+  - Omit it to start fresh; pass the value returned in the previous response to
+    continue. The embeddable widget (public/chatbot-widget.js) stores and resends
+    it automatically, giving each website visitor a continuous multi-turn thread.
+  - Memory is GLOBAL to the assistant (shared across threads); history is PER
+    thread. Together: history = short-term within a chat; memory = long-term
+    across all chats.
+================================================================================

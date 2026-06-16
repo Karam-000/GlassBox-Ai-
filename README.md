@@ -4,7 +4,8 @@
   <p><strong>Self-hosted AI admin platform with RAG pipelines, multi-provider LLM support, external tool orchestration, and semantic caching.</strong></p>
 
   <p>
-    <a href="#features"><img src="https://img.shields.io/badge/Features-12+-blue?style=flat-square" alt="Features" /></a>
+    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Version-2.0-blueviolet?style=flat-square" alt="Version" /></a>
+    <a href="#features"><img src="https://img.shields.io/badge/Features-13+-blue?style=flat-square" alt="Features" /></a>
     <a href="#quick-start"><img src="https://img.shields.io/badge/Docker-Ready-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="License" /></a>
     <img src="https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python" />
@@ -30,6 +31,7 @@ Unlike black-box AI solutions, GlassBox makes every pipeline stage transparent: 
 | **Multi-Provider LLM** | OpenAI, DeepSeek, HuggingFace, Ollama (local), and Simulation mode |
 | **Prompt Engine** | 3 configurable personas — Friendly, Strict, Analysis |
 | **Semantic Cache** | Redis-backed cosine similarity cache with configurable thresholds |
+| **Long-Term Memory** 🆕 | Assistant saves small durable notes across conversations — size-capped, pinnable, fully admin-managed (v2) |
 | **External Tools** | Register REST APIs with dynamic JSON template mapping, SSRF protection |
 | **Tool Resilience** | Circuit breaker, exponential backoff, request deduplication, Redis failure queue |
 | **Document Management** | Upload PDF/DOC/DOCX/TXT with background embedding generation |
@@ -76,10 +78,21 @@ cp .env.example .env
 # Edit .env — set SECRET_KEY and optionally OPENAI_API_KEY
 ```
 
-### 2. Launch
+### 2. Launch — one command
+
+Everything (database creation, table/admin/settings seeding, frontend, backend, Redis) is provisioned automatically. Pick one:
+
 ```bash
-docker compose up --build -d
+docker compose up --build        # plain Docker Compose
 ```
+```powershell
+.\run.ps1                        # Windows helper (auto-generates a SECRET_KEY)
+```
+```bash
+./run.sh                         # macOS/Linux helper (auto-generates a SECRET_KEY)
+```
+
+No manual database setup, migrations, or admin creation needed — the default admin and settings are seeded on first boot.
 
 ### 3. Access
 | Service | URL |
@@ -147,6 +160,7 @@ All endpoints require JWT authentication (except `/auth/login`).
 | `GET` | `/admin/tools/billing` | Token usage & billing |
 | `GET/DELETE` | `/admin/cache/` | Semantic cache management |
 | `GET/DELETE` | `/admin/history/` | Chat history management |
+| `GET/POST/PUT/DELETE` | `/admin/memory/` | Long-term model memory management (v2) |
 | `GET` | `/admin/database/tables` | List all DB tables |
 | `GET/DELETE` | `/admin/database/tables/{name}/rows` | Table data CRUD |
 | `GET/POST` | `/admin/users/` | User management |
@@ -184,7 +198,21 @@ All settings are manageable from the Settings page. Key configurations:
 | `min_similarity_score` | `0.30` | Minimum vector similarity for retrieval |
 | `semantic_cache_min_similarity` | `0.70` | Cache hit threshold |
 | `prompt_mode` | `friendly` | AI persona: `friendly`, `strict`, `analysis` |
-| `chunk_size` | `800` | Characters per text chunk |
+| `chunk_size` | `800` | Characters per text chunk (capped at ~900 for the embedding model) |
+| `memory_enabled` | `true` | Enable long-term model memory (v2) |
+| `max_memory_entries` | `20` | Max stored memories (oldest unpinned evicted first) |
+| `memory_max_chars` | `200` | Max characters per memory entry |
+
+---
+
+## 🧠 Long-Term Memory (v2)
+
+GlassBox can keep a small, durable "scratchpad" of notes across conversations — stable user preferences, standing instructions, or lasting facts.
+
+- **Model-driven**: during a chat the assistant may emit a single hidden `[[MEMORY: ...]]` directive; the backend parses it out, strips it from the reply, and stores the note. The mechanism is never shown to the user.
+- **Injected back**: current memories are added to the system prompt on every request, so the assistant "remembers" in future conversations.
+- **Bounded by design**: capped entry count (`max_memory_entries`) and per-entry length (`memory_max_chars`); the oldest **unpinned** entries are evicted first.
+- **Fully managed**: the **Memory** page in the admin panel lets you view, add, edit, pin (protect from eviction), or clear memories. Auto-saved failures are never persisted, and memory can be toggled off entirely via `memory_enabled`.
 
 ---
 

@@ -23,9 +23,25 @@ from app.models.job import DocumentProcessingJob
 
 from app.core.models import model
 from app.core.database import SessionLocal
+from app.models.settings import SystemSetting
 
 # Import our new Smart Chunker
 from app.services.chunking_service import SemanticMarkdownChunker
+
+# all-MiniLM-L6-v2 has a 256-token (~900 char) window. Chunks larger than this
+# are silently truncated by the model, so we never exceed it regardless of the
+# configured chunk_size.
+MAX_SAFE_CHUNK_CHARS = 900
+
+
+def _resolve_chunk_size(db: Session) -> int:
+    """Read the configured chunk_size, clamped to the model's safe window."""
+    setting = db.query(SystemSetting).filter(SystemSetting.key == "chunk_size").first()
+    try:
+        configured = int(setting.value) if setting else MAX_SAFE_CHUNK_CHARS
+    except (TypeError, ValueError):
+        configured = MAX_SAFE_CHUNK_CHARS
+    return max(100, min(configured, MAX_SAFE_CHUNK_CHARS))
 
 def extract_text(file_path: str, mime_type: str) -> str:
     text = ""
@@ -66,8 +82,9 @@ def process_document_embeddings(db: Session, doc_version_id: str):
         if not full_text.strip():
             raise ValueError("File is empty or could not be read")
 
-        # Use Semantic Chunker (Automatically limits to 900 chars / ~200 tokens)
-        chunker = SemanticMarkdownChunker(max_chunk_size=900)
+        # Use Semantic Chunker (honors configured chunk_size, capped to the
+        # model's safe ~900 char / ~200 token window)
+        chunker = SemanticMarkdownChunker(max_chunk_size=_resolve_chunk_size(db))
         smart_chunks = chunker.chunk_document(full_text)
         
         # Extract just the text content for the embedding model

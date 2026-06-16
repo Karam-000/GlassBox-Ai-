@@ -19,12 +19,12 @@ from app.models.settings import SystemSetting
 
 # Import all models so Base.metadata is populated before table creation
 from app.models import user, document, chunk, job, settings, rag_components
-from app.models import api_key, audit
+from app.models import api_key, audit, memory
 
 from app.routers import (
     admin_documents, auth, admin_settings, admin_rag,
     public_api, admin_tools, admin_history, admin_db_manager,
-    admin_cache, admin_users,
+    admin_cache, admin_users, admin_memory,
 )
 
 # ── Logging ─────────────────────────────────────
@@ -162,3 +162,4 @@ app.include_router(admin_history.router)
 app.include_router(admin_db_manager.router)
 app.include_router(admin_cache.router)
 app.include_router(admin_users.router)
+app.include_router(admin_memory.router)

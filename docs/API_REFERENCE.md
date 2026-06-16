@@ -66,13 +66,16 @@ Execute the full RAG pipeline and return diagnostic results.
 
 **Request**:
 ```json
-{ "message": "How do I configure the firewall?" }
+{ "message": "How do I configure the firewall?", "conversation_id": null }
 ```
+> `conversation_id` is optional. Omit it (or pass `null`) to start a new thread;
+> pass the value returned in a previous response to continue the same conversation.
 
 **Response** (200):
 ```json
 {
   "query": "How do I configure the firewall?",
+  "conversation_id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
   "retrieved_chunks": [
     { "filename": "manual.pdf", "content": "...", "score": 0.87 }
   ],
@@ -105,7 +108,7 @@ Upload documents (multipart/form-data).
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| files     | File[] | PDF, DOCX, TXT, MD files |
+| files     | File[] | PDF, DOC, DOCX, TXT, MD, CSV files |
 
 ### `DELETE /admin/documents/{document_id}`
 Delete a document and all its chunks.
@@ -228,6 +231,44 @@ Clear all chat history.
 
 ---
 
+## Model Memory (v2)
+
+Long-term notes the assistant keeps across conversations. Size-limited and admin-managed.
+
+### `GET /admin/memory/`
+List all memory entries plus active config.
+```json
+{
+  "config": { "enabled": true, "max_entries": 20, "max_chars": 200 },
+  "count": 2,
+  "entries": [
+    { "id": "uuid", "content": "User prefers concise answers", "origin": "auto", "is_pinned": false, "created_at": "..." }
+  ]
+}
+```
+
+### `POST /admin/memory/`
+Manually add a memory (truncated to `memory_max_chars`).
+```json
+{ "content": "User works in the finance domain", "is_pinned": true }
+```
+
+### `PUT /admin/memory/{memory_id}`
+Edit content and/or pin state.
+```json
+{ "content": "Updated note", "is_pinned": true }
+```
+
+### `DELETE /admin/memory/{memory_id}`
+Delete a single memory.
+
+### `DELETE /admin/memory/`
+Clear all memories (including pinned).
+
+> Memories are also created automatically: during a chat the model may emit a hidden `[[MEMORY: ...]]` directive which the backend stores (origin `auto`) and strips from the reply. Controlled by the `memory_enabled`, `max_memory_entries`, and `memory_max_chars` settings.
+
+---
+
 ## Database
 
 ### `GET /admin/database/tables`
@@ -265,10 +306,12 @@ Public chat endpoint, authenticated via API key.
 **Headers**: `X-Api-Key: gb-sk-...`
 
 ```json
-{ "message": "What is the return policy?" }
+{ "message": "What is the return policy?", "conversation_id": null }
 ```
+> Pass the `conversation_id` from the previous response to keep multi-turn
+> context per visitor. The embeddable widget does this automatically.
 
-Response matches the admin RAG query response schema.
+Response matches the admin RAG query response schema (includes `conversation_id`).
 
 ### `GET /api/v1/health`
 Public API health check.

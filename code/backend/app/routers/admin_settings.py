@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.models.settings import SystemSetting
 from app.schemas.settings import SettingResponse, SettingUpdate
-from app.routers.auth import get_current_user
+from app.routers.auth import get_current_admin
 from app.models.user import User
 from app.services.chat_storage import enforce_storage_limit
 from app.services import audit_service
@@ -102,13 +102,28 @@ DEFAULT_SETTINGS = {
         "val": "friendly",
         "type": "string",
         "desc": "Active prompt personality: 'friendly', 'strict', or 'analysis'."
+    },
+    "memory_enabled": {
+        "val": "true",
+        "type": "bool",
+        "desc": "Enable long-term model memory (v2). When on, the assistant may save durable notes across conversations."
+    },
+    "max_memory_entries": {
+        "val": "20",
+        "type": "int",
+        "desc": "Maximum number of long-term memory entries to keep (1-200). Oldest unpinned entries are evicted first."
+    },
+    "memory_max_chars": {
+        "val": "200",
+        "type": "int",
+        "desc": "Maximum characters per memory entry (20-1000)."
     }
 }
 
 @router.get("/", response_model=list[SettingResponse])
 def get_settings(
     db: Session = Depends(get_db), 
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     """Return all system settings, auto-creating missing defaults."""
     results = []
@@ -139,7 +154,7 @@ def update_setting(
     key: str, 
     update: SettingUpdate, 
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     """Update a single system setting by key with server-side validation."""
     # Validation
@@ -148,7 +163,7 @@ def update_setting(
         if key == "chunk_size":
             if int(val_str) < 100 or int(val_str) > 4000: raise ValueError()
         elif key == "chunk_overlap":
-            if int(val_str) < 0 or int(val_str) > 1000: raise ValueError()
+            if int(val_str) < 0 or int(val_str) > 500: raise ValueError()
         elif key == "max_retrieved_chunks":
             if int(val_str) < 1 or int(val_str) > 50: raise ValueError()
         elif key == "min_similarity_score" or key == "semantic_cache_min_similarity" or key == "llm_temperature":
@@ -157,6 +172,12 @@ def update_setting(
             if int(val_str) < 100 or int(val_str) > 32000: raise ValueError()
         elif key == "max_chat_history_storage_mb":
             if int(val_str) < 1: raise ValueError()
+        elif key == "max_memory_entries":
+            if int(val_str) < 1 or int(val_str) > 200: raise ValueError()
+        elif key == "memory_max_chars":
+            if int(val_str) < 20 or int(val_str) > 1000: raise ValueError()
+        elif key == "memory_enabled":
+            if str(val_str).strip().lower() not in ("true", "false", "1", "0", "yes", "no", "on", "off"): raise ValueError()
     except ValueError:
          raise HTTPException(status_code=400, detail=f"Invalid value for {key}")
 
@@ -188,7 +209,7 @@ def update_setting(
 @router.post("/test-llm")
 async def test_llm_connection(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     """Send a test prompt to the configured LLM provider and return diagnostics."""
     provider_setting = db.query(SystemSetting).filter(SystemSetting.key == "llm_provider").first()

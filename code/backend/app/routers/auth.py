@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from jose import jwt, JWTError
 
 from app.core.database import get_db
-from app.core.config import SECRET_KEY, ALGORITHM
+from app.core.config import SECRET_KEY, ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES
 from app.core.security import verify_password, get_password_hash, create_access_token
 from app.models.user import User
 from pydantic import BaseModel
@@ -115,7 +115,7 @@ def login(
         httponly=True,
         secure=False,  # Set True in production HTTPS
         samesite="lax",
-        max_age=1800,
+        max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
 
     return {

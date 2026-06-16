@@ -20,12 +20,12 @@ import urllib.parse
 import urllib.error
 import re
 import secrets
-import socket 
 from urllib.parse import urlparse
 
 from app.core.database import get_db
+from app.core.ssrf import assert_url_is_safe, UnsafeURLError
 from app.models.rag_components import ExternalTool, UsageLog
-from app.routers.auth import get_current_user
+from app.routers.auth import get_current_admin
 from app.models.user import User
 from app.services.chat_storage import get_storage_usage_bytes
 from app.models.settings import SystemSetting
@@ -66,26 +66,17 @@ class ToolTestPayload(BaseModel):
 
 def validate_tool_input(tool: ToolSchema):
     tool.url = tool.url.strip()
-    
+
     url_pattern = re.compile(r'^(https?)://[^\s/$.?#].[^\s]*$', re.IGNORECASE)
     if not re.match(url_pattern, tool.url):
         raise HTTPException(status_code=400, detail="Invalid URL format. Must start with http:// or https://")
 
-    # Basic SSRF Protection
+    # SSRF Protection — blocks private/loopback/link-local/reserved targets
+    # (incl. 172.16/12 and IPv6). Raises HTTPException so it actually rejects.
     try:
-        parsed = urlparse(tool.url)
-        hostname = parsed.hostname
-        if hostname in ['localhost', '127.0.0.1', '0.0.0.0']:
-            raise HTTPException(status_code=400, detail="Localhost URLs are not permitted.")
-            
-        # Block private IP ranges (10.x.x.x, 192.168.x.x, 172.16.x.x, 169.254.x.x)
-        ip = socket.gethostbyname(hostname)
-        if ip.startswith("10.") or ip.startswith("192.168.") or ip.startswith("169.254."):
-            raise HTTPException(status_code=400, detail="Private or internal IP addresses are blocked.")
-    except socket.gaierror:
-        pass # DNS resolution failed, will be caught during execution
-    except Exception:
-        pass
+        assert_url_is_safe(tool.url)
+    except UnsafeURLError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     valid_methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
     if tool.method.upper() not in valid_methods:
@@ -95,12 +86,20 @@ def validate_tool_input(tool: ToolSchema):
 
 def _execute_http(tool: ExternalTool, payload: ToolTestPayload) -> dict:
     method = (tool.method or "GET").upper()
-    
-    headers = tool.headers or {}
+
+    # Copy so we never mutate the persisted ORM JSON column in place.
+    headers = dict(tool.headers or {})
     if "User-Agent" not in headers and "user-agent" not in headers:
         headers["User-Agent"] = "Mozilla/5.0 Glassbox/1.0"
 
     url = tool.url.strip()
+
+    # Re-validate at execution time (defends against DNS rebinding / tools
+    # registered before this host became internal).
+    try:
+        assert_url_is_safe(url)
+    except UnsafeURLError as e:
+        return {"status": 400, "body": f"Blocked: {e}", "error": True}
 
     flat_params = payload.parameters or {}
     path_params = payload.path_params or {}
@@ -161,7 +160,7 @@ def _execute_http(tool: ExternalTool, payload: ToolTestPayload) -> dict:
 # --- Routes ---
 
 @router.get("/billing")
-def get_billing_stats(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def get_billing_stats(db: Session = Depends(get_db), current_user: User = Depends(get_current_admin)):
     total_cost = db.query(func.sum(UsageLog.total_cost)).scalar() or 0.0
     total_tokens = db.query(func.sum(UsageLog.prompt_tokens)).scalar() or 0
     storage_used_bytes = get_storage_usage_bytes(db)
@@ -176,11 +175,11 @@ def get_billing_stats(db: Session = Depends(get_db), current_user: User = Depend
     }
 
 @router.get("/", response_model=List[ToolResponse])
-def get_tools(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def get_tools(db: Session = Depends(get_db), current_user: User = Depends(get_current_admin)):
     return db.query(ExternalTool).filter(ExternalTool.is_active == True).order_by(func.lower(ExternalTool.name)).all()
 
 @router.post("/", response_model=ToolResponse)
-def create_tool(tool: ToolSchema, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def create_tool(tool: ToolSchema, db: Session = Depends(get_db), current_user: User = Depends(get_current_admin)):
     validate_tool_input(tool)
     new_tool = ExternalTool(**tool.model_dump(), is_active=True)
     db.add(new_tool)
@@ -190,7 +189,7 @@ def create_tool(tool: ToolSchema, db: Session = Depends(get_db), current_user: U
     return new_tool
 
 @router.get("/keys")
-def get_api_keys(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def get_api_keys(db: Session = Depends(get_db), current_user: User = Depends(get_current_admin)):
     keys = db.query(ApiKey).filter(ApiKey.is_active == True).all()
     return [{"id": str(k.id), "name": k.name, "key": f"{k.key_prefix}...", "created_at": k.created_at} for k in keys]
 
@@ -198,7 +197,7 @@ def get_api_keys(db: Session = Depends(get_db), current_user: User = Depends(get
 def generate_api_key(
     name: str = Query(..., description="Name of the API Key"), 
     db: Session = Depends(get_db), 
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     """Generate a new API Key. Accepts 'name' as query parameter."""
     raw_key = "gb-sk-" + secrets.token_urlsafe(32)
@@ -215,7 +214,7 @@ def generate_api_key(
 def delete_api_key(
     key_id: UUID,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     """Deactivate an API key."""
     key = db.query(ApiKey).filter(ApiKey.id == key_id).first()
@@ -227,14 +226,14 @@ def delete_api_key(
     return {"status": "deleted"}
 
 @router.post("/{tool_id}/test")
-def test_tool(tool_id: UUID, payload: ToolTestPayload, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def test_tool(tool_id: UUID, payload: ToolTestPayload, db: Session = Depends(get_db), current_user: User = Depends(get_current_admin)):
     tool = db.query(ExternalTool).filter(ExternalTool.id == tool_id).first()
     if not tool:
         raise HTTPException(status_code=404, detail="Tool not found")
     return _execute_http(tool, payload)
 
 @router.put("/{tool_id}", response_model=ToolResponse)
-def update_tool(tool_id: UUID, tool: ToolSchema, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def update_tool(tool_id: UUID, tool: ToolSchema, db: Session = Depends(get_db), current_user: User = Depends(get_current_admin)):
     validate_tool_input(tool)
     existing = db.query(ExternalTool).filter(ExternalTool.id == tool_id).first()
     if not existing:
@@ -254,7 +253,7 @@ def update_tool(tool_id: UUID, tool: ToolSchema, db: Session = Depends(get_db), 
     return existing
 
 @router.delete("/{tool_id}")
-def delete_tool(tool_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def delete_tool(tool_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_admin)):
     tool = db.query(ExternalTool).filter(ExternalTool.id == tool_id).first()
     if not tool:
         raise HTTPException(status_code=404, detail="Tool not found")

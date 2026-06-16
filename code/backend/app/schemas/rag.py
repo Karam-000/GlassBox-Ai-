@@ -3,6 +3,10 @@ from typing import List, Dict, Any, Optional
 
 class ChatRequest(BaseModel):
     message: str
+    # Optional thread id. When provided, conversation history is scoped to it
+    # so context does not bleed across users/conversations. Echoed back in the
+    # response so clients can continue the same thread.
+    conversation_id: Optional[str] = None
 
 class RetrievedChunk(BaseModel):
     filename: str
@@ -11,6 +15,7 @@ class RetrievedChunk(BaseModel):
 
 class ChatResponse(BaseModel):
     query: str
+    conversation_id: Optional[str] = None
     retrieved_chunks: List[RetrievedChunk]
     tool_calls: List[Dict[str, Any]] = []
     constructed_prompt: List[Dict[str, Any]]

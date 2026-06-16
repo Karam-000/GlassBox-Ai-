@@ -11,10 +11,7 @@ python-jose[cryptography]
 redis
 numpy
 pypdf
-langchain-text-splitters
-openai
 sentence-transformers
 email-validator
-requests
 aiohttp==3.9.1
 pgvector

@@ -20,6 +20,7 @@ import logging
 from urllib.parse import urlparse, urlencode
 from app.models.rag_components import ExternalTool
 from app.services import cache_service as cache
+from app.core.ssrf import assert_url_is_safe, UnsafeURLError
 
 logger = logging.getLogger("tool_connector")
 
@@ -75,6 +76,13 @@ async def execute_tool_robust(tool: ExternalTool, params: dict) -> dict:
     # 2. Prepare Request
     method = (tool.method or "GET").upper()
     url, final_params = _prepare_request(tool, params)
+
+    # SSRF guard at execution time — a tool may have been registered before
+    # its target resolved to an internal address.
+    try:
+        assert_url_is_safe(url)
+    except UnsafeURLError as e:
+        return _build_fallback(tool.name, f"Blocked unsafe URL: {e}", params, start_time)
     
     # 3. Cache Check (Only for GET requests)
     req_hash = hashlib.md5(f"{method}:{url}:{json.dumps(final_params, sort_keys=True)}".encode()).hexdigest()
@@ -146,7 +154,8 @@ async def execute_tool_robust(tool: ExternalTool, params: dict) -> dict:
 def _prepare_request(tool: ExternalTool, params: dict):
     url = tool.url.strip()
     method = (tool.method or "GET").upper()
-    final_params = tool.parameters or {}
+    # Copy so we never mutate the persisted ORM JSON column in place.
+    final_params = dict(tool.parameters or {})
     final_params.update(params)
     
     # URL path-parameter substitution (e.g. /api/{city} -> /api/London)

@@ -18,6 +18,7 @@ from app.models.rag_components import ChatHistory, ExternalTool, UsageLog
 from app.core.models import model
 from app.services import cache_service as cache
 from app.services import llm_service
+from app.services import memory_service
 from app.services.prompt_service import build_messages_prompt
 from app.schemas.rag import ChatRequest, ChatResponse, RetrievedChunk
 from app.services.external_tool_connector import execute_tool_robust
@@ -49,6 +50,21 @@ def _estimate_tokens(text: str) -> int:
     return max(1, len(text) // 4)
 
 
+_MEMORY_TAG_RE = re.compile(r"\[\[\s*MEMORY\s*:\s*(.+?)\s*\]\]", re.IGNORECASE | re.DOTALL)
+
+
+def _extract_memories(raw: str) -> tuple[str, list[str]]:
+    """
+    Pull any [[MEMORY: ...]] directives out of the model's reply.
+    Returns (clean_text_without_tags, [notes]). Best-effort and safe on non-str.
+    """
+    if not isinstance(raw, str):
+        return raw, []
+    notes = [m.strip() for m in _MEMORY_TAG_RE.findall(raw) if m.strip()]
+    clean = _MEMORY_TAG_RE.sub("", raw).strip()
+    return clean, notes
+
+
 # ── Tool Selection ──────────────────────────────
 
 async def _smart_tool_selection(query: str, tools: list[ExternalTool], db: Session) -> list[dict]:
@@ -69,9 +85,14 @@ async def _smart_tool_selection(query: str, tools: list[ExternalTool], db: Sessi
     system_prompt = (
         f"You are an API Routing Agent.\n"
         f"AVAILABLE TOOLS: {json.dumps(tools_def)}\n"
-        f"INSTRUCTIONS: Extract dynamic values from the user's query and replace "
-        f"placeholder values in 'expected_parameters'.\n"
-        f'Return ONLY valid JSON: {{ "tool_name": "...", "parameters": {{ "param1": "extracted" }} }}\n'
+        f"INSTRUCTIONS:\n"
+        f"- Choose at most ONE tool, and only from the list above (match 'tool_name' exactly).\n"
+        f"- Extract dynamic values from the user's query and replace the placeholder "
+        f"values in 'expected_parameters'. Only include parameters you can actually fill "
+        f"from the query — do not invent values.\n"
+        f"- Only select a tool when the query genuinely needs live/external data; "
+        f"otherwise return an empty object.\n"
+        f'Return ONLY valid JSON, no prose: {{ "tool_name": "...", "parameters": {{ "param1": "extracted" }} }}\n'
         f"If no tool is needed, return {{}}"
     )
 
@@ -119,6 +140,12 @@ async def execute_rag_pipeline(
     """The central RAG logic. Used by both Admin UI and Public API."""
     t_total_start = time.time()
 
+    # 0. Resolve conversation thread (isolates history per conversation)
+    try:
+        cid = uuid.UUID(str(payload.conversation_id)) if payload.conversation_id else uuid.uuid4()
+    except (ValueError, AttributeError, TypeError):
+        cid = uuid.uuid4()
+
     # 1. Encode query
     query_vec = []
     try:
@@ -131,24 +158,41 @@ async def execute_rag_pipeline(
         cache_setting = db.query(SystemSetting).filter(
             SystemSetting.key == "semantic_cache_min_similarity"
         ).first()
-        min_cache_sim = float(cache_setting.value) if cache_setting else 0.85
+        min_cache_sim = float(cache_setting.value) if cache_setting else 0.70
 
         try:
             cached_items = cache.semantic_lookup_cosine(query_vec, top_k=1)
             if cached_items and cached_items[0][1] >= min_cache_sim:
                 key, sim, cached_data = cached_items[0]
+                cached_response = cached_data.get("ai_response", "")
+                cached_cost = cached_data.get("cost_usd", 0.0)
                 try:
                     cache.mark_hit(key)
+                    # Record the cost we avoided by serving from cache.
+                    cache.add_saved_cost(cached_cost)
                 except Exception:
                     pass
+
+                # Persist the exchange so the thread stays continuous even on
+                # cache hits, and so the cached answer is auditable.
+                try:
+                    db.add_all([
+                        ChatHistory(role="user", content=payload.message, conversation_id=cid),
+                        ChatHistory(role="assistant", content=cached_response, conversation_id=cid),
+                    ])
+                    db.commit()
+                except Exception:
+                    db.rollback()
+
                 return ChatResponse(
                     query=payload.message,
+                    conversation_id=str(cid),
                     retrieved_chunks=[RetrievedChunk(**c) for c in cached_data.get("retrieved_chunks", [])],
                     tool_calls=cached_data.get("tool_calls", []),
                     constructed_prompt=cached_data.get("constructed_prompt", []),
-                    ai_response=cached_data.get("ai_response", ""),
+                    ai_response=cached_response,
                     token_count=cached_data.get("token_count", 0),
-                    cost_usd=cached_data.get("cost_usd", 0.0),
+                    cost_usd=cached_cost,
                     from_cache=True,
                     cache_similarity=sim,
                     retrieval_ms=0, tools_ms=0, context_ms=0, llm_ms=0,
@@ -246,35 +290,58 @@ async def execute_rag_pipeline(
 
     # 5. Context Assembly & LLM Call
     t_context_start = time.time()
-    history = db.query(ChatHistory).order_by(ChatHistory.timestamp.desc()).limit(5).all()
+    history = (
+        db.query(ChatHistory)
+        .filter(ChatHistory.conversation_id == cid)
+        .order_by(ChatHistory.timestamp.desc())
+        .limit(10)
+        .all()
+    )
     history_fmt = [{"role": h.role, "content": h.content} for h in reversed(history)]
 
     tool_definitions = {"definitions": [{"name": t.name, "description": t.description} for t in tools]}
-    messages = build_messages_prompt(db, payload.message, chunks_for_prompt, history_fmt, tool_definitions, tool_runs)
+
+    # Long-term memory injection (v2). memory_block=None → feature disabled.
+    mem_cfg = memory_service.get_config(db)
+    memory_block = memory_service.format_for_prompt(db) if mem_cfg["enabled"] else None
+    messages = build_messages_prompt(
+        db, payload.message, chunks_for_prompt, history_fmt, tool_definitions, tool_runs,
+        memory_block=memory_block, memory_max_chars=mem_cfg["max_chars"],
+    )
     context_ms = int((time.time() - t_context_start) * 1000)
 
     t_gen_start = time.time()
-    ai_response_text = await llm_service.get_llm_response(messages, db)
+    raw_response_text = await llm_service.get_llm_response(messages, db)
     llm_ms = int((time.time() - t_gen_start) * 1000)
 
+    # Extract any [[MEMORY: ...]] notes the model emitted, then strip them so
+    # the user never sees the directive. Persisted after the response is built.
+    ai_response_text, new_memories = _extract_memories(raw_response_text)
+
     # 6. Auditing & Persistence
-    prompt_text = json.dumps(messages)
-    tokens = _estimate_tokens(prompt_text) + _estimate_tokens(ai_response_text)
+    prompt_tokens = _estimate_tokens(json.dumps(messages))
+    completion_tokens = _estimate_tokens(ai_response_text)
+    tokens = prompt_tokens + completion_tokens
     cost = tokens * 0.0000015
 
-    cid = uuid.uuid4()
+    # An LLM/provider failure should not be persisted as a real answer or
+    # poison the semantic cache for future queries.
+    response_failed = isinstance(ai_response_text, str) and ai_response_text.startswith(
+        ("Error (", "Error:", "Connection Failed:")
+    )
+
     db.add_all([
         ChatHistory(role="user", content=payload.message, conversation_id=cid),
         ChatHistory(role="assistant", content=ai_response_text, conversation_id=cid),
         UsageLog(
-            prompt_tokens=tokens, completion_tokens=0,
+            prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
             total_cost=cost, request_type=request_type, user_id=user_id,
         ),
     ])
     db.commit()
 
-    # 7. Cache the result
-    if query_vec:
+    # 7. Cache the result (skip failed generations) + track savings stats
+    if query_vec and not response_failed:
         try:
             cache.set_semantic(
                 key=str(uuid.uuid4()),
@@ -289,11 +356,17 @@ async def execute_rag_pipeline(
                 embedding=query_vec,
                 text=payload.message,
             )
+            cache.incr_generated(cost)
         except Exception as e:
             logger.debug(f"Cache write unavailable: {e}")
 
+    # 8. Persist any long-term memory the model chose to keep (success only)
+    if new_memories and not response_failed and mem_cfg["enabled"]:
+        memory_service.save_memories(db, new_memories, conversation_id=cid)
+
     return ChatResponse(
         query=payload.message,
+        conversation_id=str(cid),
         retrieved_chunks=valid_chunks,
         tool_calls=tool_runs,
         constructed_prompt=messages,

@@ -8,7 +8,7 @@ data with pagination, and supports generic record update/delete by primary
 key. Table names are validated against metadata to prevent SQL injection.
 
 ⚠️ Security note: This is an admin-only interface. All endpoints require
-authentication via get_current_user.
+the admin role via get_current_admin.
 """
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -17,7 +17,7 @@ from typing import List, Dict, Any, Optional
 from pydantic import BaseModel
 
 from app.core.database import get_db, Base
-from app.routers.auth import get_current_user
+from app.routers.auth import get_current_admin
 from app.models.user import User
 
 # Import all models so Base.metadata knows about them
@@ -40,7 +40,7 @@ class TableDataResponse(BaseModel):
 
 @router.get("/tables", response_model=List[TableSchema])
 def get_tables(
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     """
     List all tables and their columns in the database.
@@ -57,7 +57,7 @@ def get_table_data(
     limit: int = 100,
     offset: int = 0,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     """
     Fetch raw data from a specific table.
@@ -87,7 +87,7 @@ def update_table_record(
     record_id: str,
     payload: TableRecordUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     """
     Update a record in any table by ID.
@@ -142,7 +142,7 @@ def delete_table_record(
     table_name: str,
     record_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     """
     Generic delete for a record in any table by ID.

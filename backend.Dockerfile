@@ -21,5 +21,8 @@ COPY code/backend/app ./app
 # Expose port
 EXPOSE 8000
 
-# Run the application
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Run the application across multiple worker processes to use more than one CPU
+# core. UVICORN_WORKERS is read at runtime (shell form so the env var expands);
+# default 2. NOTE: the embedding model is loaded once PER worker, so raising this
+# increases RAM roughly linearly — size it to your host's cores AND memory.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-2}"]

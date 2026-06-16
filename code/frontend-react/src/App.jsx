@@ -13,6 +13,7 @@ import UsersPage from './pages/UsersPage';
 import DatabasePage from './pages/DatabasePage';
 import CachePage from './pages/CachePage';
 import HistoryPage from './pages/HistoryPage';
+import MemoryPage from './pages/MemoryPage';
 import SettingsPage from './pages/SettingsPage';
 
 export default function App() {
@@ -33,6 +34,7 @@ export default function App() {
             <Route path="/database" element={<DatabasePage showToast={showToast} />} />
             <Route path="/cache" element={<CachePage showToast={showToast} />} />
             <Route path="/history" element={<HistoryPage showToast={showToast} />} />
+            <Route path="/memory" element={<MemoryPage showToast={showToast} />} />
             <Route path="/settings" element={<SettingsPage showToast={showToast} />} />
           </Route>
         </Routes>

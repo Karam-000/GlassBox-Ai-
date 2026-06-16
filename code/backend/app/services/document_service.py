@@ -5,7 +5,7 @@ Document persistence — handles file upload, disk storage, and database records
 Files are saved with UUID filenames to avoid collisions. The save flow is
 disk-first: the physical file is written before any database records are
 created, and if the DB commit fails the file is cleaned up automatically.
-Allowed formats: PDF, DOC, DOCX, TXT.
+Allowed formats: PDF, DOC, DOCX, TXT, MD, CSV.
 """
 import os
 import uuid
@@ -18,7 +18,7 @@ from app.core.config import STORAGE_PATH
 DOCUMENT_DIR = os.path.join(STORAGE_PATH, "documents")
 os.makedirs(DOCUMENT_DIR, exist_ok=True)
 
-ALLOWED_EXTENSIONS = {".pdf", ".doc", ".docx", ".txt"}
+ALLOWED_EXTENSIONS = {".pdf", ".doc", ".docx", ".txt", ".md", ".csv"}
 
 def save_document(db: Session, file: UploadFile, user_id: uuid.UUID):
     filename = file.filename

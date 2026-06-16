@@ -15,6 +15,7 @@ const navItems = [
   { name: 'Database', link: '/database', icon: 'fa-database' },
   { name: 'Cache', link: '/cache', icon: 'fa-memory' },
   { name: 'History', link: '/history', icon: 'fa-history' },
+  { name: 'Memory', link: '/memory', icon: 'fa-lightbulb' },
   { name: 'Settings', link: '/settings', icon: 'fa-sliders-h' },
 ];
 

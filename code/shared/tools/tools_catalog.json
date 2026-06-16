@@ -1,16 +1,23 @@
 {
+  "_comment": "Reference examples for registering External Tools via POST /admin/tools/. Field names match the live API schema (ToolSchema). 'description' doubles as the AI routing instruction the LLM reads when deciding whether to call the tool.",
+  "version": "2.0",
   "tools": [
     {
       "name": "WeatherAPI",
-      "capabilities": "Get current weather by city",
-      "when_to_use": "User asks for current weather or forecast",
-      "input_schema": { "city": "string" },
-      "output_schema": { "status": "number", "data": "string" },
-      "auth": "API key header",
-      "endpoint": "https://api.example.com/weather?city={city}",
-      "latency_profile": "p50: 300ms, p95: 800ms",
-      "error_modes": "Network errors, 404 city not found"
+      "description": "Get the current weather for a city. Use when the user asks about current weather, temperature, or conditions in a specific location.",
+      "url": "https://api.example.com/v1/weather?city={city}",
+      "method": "GET",
+      "headers": { "Authorization": "Bearer YOUR_API_KEY" },
+      "parameters": { "city": "London" }
+    },
+    {
+      "name": "CreateTicket",
+      "description": "Open a support ticket. Use when the user explicitly asks to file, open, or raise a support ticket or issue.",
+      "url": "https://api.example.com/v1/tickets",
+      "method": "POST",
+      "headers": { "Authorization": "Bearer YOUR_API_KEY", "Content-Type": "application/json" },
+      "parameters": { "subject": "", "priority": "normal" },
+      "sample_json_template": "{ \"ticket\": { \"subject\": \"\", \"priority\": \"normal\", \"source\": \"glassbox\" } }"
     }
-  ],
-  "version": "1.0"
+  ]
 }

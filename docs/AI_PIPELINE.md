@@ -44,7 +44,8 @@ flowchart TD
 - Checks Redis for previously answered similar questions
 - Uses cosine similarity with configurable threshold (`semantic_cache_min_similarity`, default: 0.70)
 - Falls back to a brute-force cosine scan if Redis `FT.SEARCH` is unavailable
-- On hit: returns cached response immediately with `from_cache=true`
+- On hit: returns cached response immediately with `from_cache=true`, records the avoided cost (cache savings stats), and still appends the exchange to the conversation thread
+- Failed LLM/provider responses are **never** cached, so a transient outage cannot be served to future similar queries
 
 ### 3. Hybrid Retrieval
 
@@ -86,10 +87,11 @@ LIMIT :top_k
 
 ### 6. Context Assembly
 - Combines:
-  - System prompt (from `prompt_service.py`) — dynamically adapts based on the active `prompt_mode` (Friendly, Strict, or Analysis) to enforce specific AI personas.
+  - System prompt (from `prompt_service.py`) — dynamically adapts based on the active `prompt_mode` (Friendly, Strict, or Analysis) to enforce specific AI personas, plus shared grounding rules that require source/tool citation and forbid fabrication.
   - Retrieved document chunks
   - Tool execution results
-  - Recent chat history (last 5 messages)
+  - Recent chat history — last 10 messages **scoped to the request's `conversation_id`** (history no longer bleeds across users/conversations)
+  - **Long-term memory (v2)** — current saved notes are injected, and the model is invited to persist a new one via a hidden `[[MEMORY: ...]]` directive that is parsed out and stripped before the reply is returned
   - Tool definitions
 
 ### 7. LLM Generation
@@ -99,11 +101,11 @@ LIMIT :top_k
 - Concurrency limited to 20 simultaneous requests
 
 ### 8. Response & Auditing
-- Token count estimated (chars / 4 heuristic)
+- Token count estimated (chars / 4 heuristic), tracked as separate `prompt_tokens` and `completion_tokens`
 - Cost calculated at $0.0000015 per token
-- Conversation pair stored in `chat_history`
+- Conversation pair stored in `chat_history` under the resolved `conversation_id` (returned in the response so clients can continue the thread)
 - Usage logged in `usage_logs`
-- Result cached in Redis for future queries
+- Successful results cached in Redis for future queries (failures are skipped)
 
 ---
 
@@ -118,7 +120,7 @@ Upload → Text Extraction → Chunking → Embedding → PostgreSQL
 2. **Chunking**: `SemanticMarkdownChunker`
    - Preserves markdown structure (headers create boundaries)
    - Flattens markdown tables into natural language
-   - Chunk size limit: ~800 chars (prevents embedding truncation)
+   - Chunk size honors the `chunk_size` setting, hard-capped at ~900 chars to stay within the model's 256-token window (prevents silent embedding truncation)
 3. **Embedding**: `all-MiniLM-L6-v2` generates 384-dim vectors
 4. **Storage**: pgvector in `document_chunks` table
 
@@ -134,6 +136,9 @@ Upload → Text Extraction → Chunking → Embedding → PostgreSQL
 | `llm_temperature` | 0.7 | LLM creativity (0=deterministic, 1=creative) |
 | `llm_max_tokens` | 1500 | Max generated tokens |
 | `llm_provider` | huggingface | Active LLM provider |
+| `memory_enabled` | true | Enable long-term model memory (v2) |
+| `max_memory_entries` | 20 | Max stored memories (oldest unpinned evicted first) |
+| `memory_max_chars` | 200 | Max characters per memory entry |
 
 ---
 
@@ -169,3 +174,12 @@ By default, Ollama refuses all connections except those coming strictly from the
 4. **Connection Pooling**: SQLAlchemy pool (10 connections, 20 overflow)
 5. **Concurrency Limiting**: Semaphore prevents LLM API overload
 6. **Circuit Breaking**: Protects against cascading tool failures
+7. **Multi-Worker Backend**: uvicorn runs `UVICORN_WORKERS` processes (default 2) to use
+   multiple CPU cores. Scale to roughly your core count, but remember each worker loads its
+   own copy of the embedding model (RAM grows linearly), and in-memory state (login rate
+   limiter, tool circuit breaker, request dedup) is per-worker — back these with Redis if you
+   run many workers.
+
+> **Note on the frontend**: the React app is *built* with Node.js but **served by nginx** at
+> runtime (it is not a Node server), so it is already concurrent and needs no worker tuning.
+> The single-CPU bottleneck to scale is the Python backend, above.

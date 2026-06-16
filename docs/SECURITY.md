@@ -4,10 +4,10 @@
 
 ### JWT Token Flow
 1. User submits credentials to `POST /auth/login`
-2. Server validates against bcrypt-hashed password in PostgreSQL
+2. Server validates against the PBKDF2-SHA256-hashed password in PostgreSQL
 3. On success, a JWT token is issued with:
    - **Subject (`sub`)**: User's email
-   - **Expiry**: 30 minutes from issuance
+   - **Expiry**: `ACCESS_TOKEN_EXPIRE_MINUTES` from issuance (default 30 minutes)
    - **Algorithm**: HS256
 4. Token is returned in the response body AND set as an HttpOnly cookie
 
@@ -17,7 +17,7 @@
 - **API Keys**: Stored as bcrypt hashes — raw key is shown once at creation
 
 ### Session Management
-- Tokens expire after 30 minutes
+- Tokens expire after `ACCESS_TOKEN_EXPIRE_MINUTES` (default 30 minutes); the cookie `max_age` is derived from the same value
 - On 401 response, frontend auto-redirects to login
 - Logout clears both cookie and localStorage
 
@@ -63,11 +63,17 @@ Replace in-memory rate limiting with Redis-based counters for multi-worker deplo
 ## Input Validation
 
 ### SSRF Protection (External Tools)
-When registering external tool URLs:
-- **Blocked hosts**: `localhost`, `127.0.0.1`, `0.0.0.0`
-- **Blocked IP ranges**: `10.x.x.x`, `192.168.x.x`, `169.254.x.x`
-- **URL validation**: Must match `https?://` pattern
-- **Method validation**: Must be a standard HTTP method
+URLs are validated (`app/core/ssrf.py`) both **when a tool is registered** and
+**again at execution time** (defends against DNS rebinding and hosts that
+become internal after registration). A URL is rejected if it resolves to any:
+- **Loopback** (`127.0.0.0/8`, `::1`, `localhost`)
+- **Private** range (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, plus IPv6 ULA)
+- **Link-local** (`169.254.0.0/16` incl. the cloud metadata IP, IPv6 `fe80::/10`)
+- **Reserved / multicast / unspecified** address
+- non-`http(s)` scheme
+
+DNS is resolved and **every** returned address is checked, so a hostname that
+maps to an internal IP is blocked even though the literal string looks public.
 
 ### File Upload Validation
 - **Accepted types**: `.pdf`, `.doc`, `.docx`, `.txt`, `.md`, `.csv`
@@ -76,6 +82,8 @@ When registering external tool URLs:
 ### Password Policy
 - **Minimum length**: 8 characters
 - **Hashing**: PBKDF2-SHA256 via passlib
+
+> **Note**: API keys (`gb-sk-*`) are hashed with **bcrypt**; user passwords use **PBKDF2-SHA256**.
 
 ---
 

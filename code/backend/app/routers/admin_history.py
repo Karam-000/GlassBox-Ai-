@@ -16,7 +16,7 @@ from datetime import datetime
 
 from app.core.database import get_db
 from app.models.rag_components import ChatHistory
-from app.routers.auth import get_current_user
+from app.routers.auth import get_current_admin
 from app.models.user import User
 
 router = APIRouter(
@@ -43,7 +43,7 @@ class HistoryStats(BaseModel):
 @router.get("/stats", response_model=HistoryStats)
 def get_history_stats(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     """Get statistics about chat history storage using efficient DB aggregates."""
     from sqlalchemy import func
@@ -65,7 +65,7 @@ def get_history_stats(
 def get_history(
     limit: int = 100, 
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     """
     Fetch recent chat history.
@@ -76,7 +76,7 @@ def get_history(
 def delete_conversation(
     conversation_id: UUID,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     """
     Delete a conversation (User message + AI response).
@@ -98,7 +98,7 @@ def delete_conversation(
 @router.delete("/")
 def clear_all_history(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_admin)
 ):
     """
     Delete all chat history.
